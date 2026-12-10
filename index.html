@@ -284,6 +284,7 @@ function noise(d = 0.2, v = 0.12, freq = 1500) {
 }
 const SFX = {
   flick: () => noise(0.09, 0.09, 3500),
+  squash: () => { noise(0.12, 0.2, 900); tone(220, 0.12, 'square', 0.06, 60); },
   thud: () => tone(160, 0.09, 'square', 0.05, 70),
   coin: () => { tone(988, 0.06, 'square', 0.035); tone(1319, 0.1, 'square', 0.035, null, 0.06); },
   arrow: () => noise(0.06, 0.03, 6000),
@@ -398,8 +399,25 @@ function hurtEnemy(e, dmg, reason) {
   e.hp -= dmg; e.flash = 0.12;
   if (e.hp <= 0) killEnemy(e, reason); else SFX.thud();
 }
+function squash(e, speed) {
+  if (e.state === 'dead' || e.state === 'flat') return;
+  if (e.flickCd > 0 && e.def.hp > 1) return;
+  e.flickCd = 0.35;
+  const c = center(e);
+  burst(V(c.x, 0.003, c.z), e.def.color, 14, 0.3, 0.003, 0.05);
+  burst(V(c.x, 0.002, c.z), 0x8a6a45, 8, 0.2, 0.0025, 0.05);
+  SFX.squash();
+  const dmg = e.def.hp > 1 ? (speed > 1.2 ? 3 : 2) : 99;
+  e.hp -= dmg;
+  if (e.hp <= 0) {
+    e.state = 'flat'; e.flatT = 0.7;
+    const s = e.def.scale; e.g.scale.set(s * 1.7, s * 0.12, s * 1.7); e.inner.rotation.set(0, 0, 0);
+    e.g.position.set(e.pos.x, 0.0005, e.pos.z); e.shadow.visible = false;
+    popup('Platt!', c, '#ffb08a');
+  } else { e.flash = 0.15; e.state = 'stun'; e.stun = 1.2; e.vel.set(0, 0, 0); SFX.thud(); }
+}
 function launch(e, vel, spinScale = 1) {
-  if (e.state === 'dead') return;
+  if (e.state === 'dead' || e.state === 'flat') return;
   e.vel.copy(vel); e.state = 'fly'; e.spin = rand(-16, 16) * spinScale; e.flickCd = 0.15;
   if (e.pos.y < 0.0005) e.pos.y = 0.0005;
 }
@@ -572,6 +590,41 @@ function gameOver() {
 
 // ---------------------------------------------------------------- Eingabe (Hände, Controller, Maus)
 const TIP_NAMES = ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip', 'thumb-tip'];
+const FINGERS = {
+  thumb: ['thumb-metacarpal', 'thumb-phalanx-proximal', 'thumb-phalanx-distal', 'thumb-tip'],
+  index: ['index-finger-metacarpal', 'index-finger-phalanx-proximal', 'index-finger-phalanx-intermediate', 'index-finger-phalanx-distal', 'index-finger-tip'],
+  middle: ['middle-finger-metacarpal', 'middle-finger-phalanx-proximal', 'middle-finger-phalanx-intermediate', 'middle-finger-phalanx-distal', 'middle-finger-tip'],
+  ring: ['ring-finger-metacarpal', 'ring-finger-phalanx-proximal', 'ring-finger-phalanx-intermediate', 'ring-finger-phalanx-distal', 'ring-finger-tip'],
+  pinky: ['pinky-finger-metacarpal', 'pinky-finger-phalanx-proximal', 'pinky-finger-phalanx-intermediate', 'pinky-finger-phalanx-distal', 'pinky-finger-tip']
+};
+const JOINT_NAMES = ['wrist', ...Object.values(FINGERS).flat()];
+const BONES = [];
+for (const chain of Object.values(FINGERS)) { BONES.push(['wrist', chain[0]]); for (let i = 0; i < chain.length - 1; i++) BONES.push([chain[i], chain[i + 1]]); }
+BONES.push(['index-finger-phalanx-proximal', 'middle-finger-phalanx-proximal'], ['middle-finger-phalanx-proximal', 'ring-finger-phalanx-proximal'], ['ring-finger-phalanx-proximal', 'pinky-finger-phalanx-proximal']);
+const handJointMat = new THREE.MeshLambertMaterial({ color: 0xffe2c4, emissive: 0x3a2a1a, transparent: true, opacity: 0.55, depthWrite: false });
+const handBoneMat = new THREE.MeshLambertMaterial({ color: 0xf2c9a2, emissive: 0x2a1a0a, transparent: true, opacity: 0.42, depthWrite: false });
+const boneGeo = new THREE.CylinderGeometry(1, 1, 1, 8).translate(0, 0.5, 0).rotateX(Math.PI / 2);
+function makeHandVisual() {
+  const g = new THREE.Group(); g.renderOrder = 4; scene.add(g);
+  const joints = {}, bones = [];
+  for (const n of JOINT_NAMES) { const m = new THREE.Mesh(G.tipDot, handJointMat); m.renderOrder = 4; g.add(m); joints[n] = m; }
+  for (const [a, b] of BONES) { const m = new THREE.Mesh(boneGeo, handBoneMat); m.renderOrder = 4; g.add(m); bones.push({ m, a, b }); }
+  return { g, joints, bones };
+}
+function updateHandVisual(vis, P) {
+  vis.g.visible = true;
+  for (const n of JOINT_NAMES) {
+    const m = vis.joints[n], j = P[n];
+    if (!j) { m.visible = false; continue; }
+    m.visible = true; m.position.copy(j.w); m.scale.setScalar(Math.max(0.004, j.r));
+  }
+  for (const bn of vis.bones) {
+    const A = P[bn.a], B = P[bn.b];
+    if (!A || !B) { bn.m.visible = false; continue; }
+    const len = A.w.distanceTo(B.w); const r = Math.max(0.0035, Math.min(A.r, B.r) * 0.85);
+    bn.m.visible = true; bn.m.position.copy(A.w); bn.m.lookAt(B.w); bn.m.scale.set(r, r, len);
+  }
+}
 const handStates = new Map();
 const deskState = { pinch: false, wasPinch: false, held: null, hist: [], tip: { pos: V(), vel: V(), has: false } };
 function allGrabStates() { return [...handStates.values(), deskState]; }
@@ -616,21 +669,30 @@ function gatherXR(frame, dt) {
     seen.add(src);
     if (src.hand) {
       const P = {};
-      for (const name of TIP_NAMES) {
+      for (const name of JOINT_NAMES) {
         const js = src.hand.get(name); if (!js) continue;
         const pose = frame.getJointPose(js, ref); if (!pose) continue;
         const p = pose.transform.position; P[name] = { w: V(p.x, p.y, p.z), r: pose.radius || 0.008 };
       }
-      if (!P['index-finger-tip'] || !P['thumb-tip']) { st.pinch = false; continue; }
+      if (!P['index-finger-tip'] || !P['thumb-tip']) { st.pinch = false; if (st.vis) st.vis.g.visible = false; continue; }
       const d = P['index-finger-tip'].w.distanceTo(P['thumb-tip'].w);
       if (!st.pinch && d < 0.02) st.pinch = true; else if (st.pinch && d > 0.035) st.pinch = false;
+      const pinchNames = ['index-finger-tip', 'thumb-tip', 'index-finger-phalanx-distal', 'thumb-phalanx-distal'];
       for (const name in P) {
+        if (name === 'wrist') continue;
         const lp = P[name].w.clone().applyMatrix4(inv);
         const t = trackTip(st, name, lp, dt);
-        const pinchTip = (name === 'index-finger-tip' || name === 'thumb-tip') && (st.pinch || st.held);
-        pokers.push({ pos: t.pos, vel: t.vel, r: P[name].r + 0.004, active: !pinchTip, st });
-        const dot = tipDot(dotI++); dot.visible = true; dot.position.copy(P[name].w); dot.scale.setScalar(P[name].r * 0.9);
+        const pinchTip = pinchNames.includes(name) && (st.pinch || st.held);
+        pokers.push({ pos: t.pos, vel: t.vel, r: P[name].r + 0.003, active: !pinchTip, tip: TIP_NAMES.includes(name), st });
       }
+      // Handfläche als große Schlagfläche
+      if (P['middle-finger-metacarpal'] && P['middle-finger-phalanx-proximal']) {
+        const pw = P['middle-finger-metacarpal'].w.clone().lerp(P['middle-finger-phalanx-proximal'].w, 0.55);
+        const t = trackTip(st, 'palm', pw.applyMatrix4(inv), dt);
+        pokers.push({ pos: t.pos, vel: t.vel, r: 0.024, active: !st.held, palm: true, st });
+      }
+      if (!st.vis) st.vis = makeHandVisual();
+      updateHandVisual(st.vis, P);
       const midW = P['index-finger-tip'].w.clone().add(P['thumb-tip'].w).multiplyScalar(0.5);
       grabbers.push(grabberFrom(st, midW.clone().applyMatrix4(inv), midW));
     } else if (src.gripSpace) {
@@ -639,13 +701,13 @@ function gatherXR(frame, dt) {
       const t = trackTip(st, 'grip', w.clone().applyMatrix4(inv), dt);
       const gp = src.gamepad;
       st.pinch = !!(gp && ((gp.buttons[0] && gp.buttons[0].pressed) || (gp.buttons[1] && gp.buttons[1].pressed)));
-      pokers.push({ pos: t.pos, vel: t.vel, r: 0.025, active: !st.held, st });
+      pokers.push({ pos: t.pos, vel: t.vel, r: 0.025, active: !st.held, tip: true, st });
       grabbers.push(grabberFrom(st, t.pos.clone(), w));
       const dot = tipDot(dotI++); dot.visible = true; dot.position.copy(w); dot.scale.setScalar(0.012);
     }
   }
   for (let i = dotI; i < tipDots.length; i++) tipDots[i].visible = false;
-  for (const [src, st] of handStates) if (!seen.has(src)) { if (st.held) throwHeld(st, V()); handStates.delete(src); }
+  for (const [src, st] of handStates) if (!seen.has(src)) { if (st.held) throwHeld(st, V()); if (st.vis) scene.remove(st.vis.g); handStates.delete(src); }
 }
 
 // Maus / Touch (PC-Modus)
@@ -678,7 +740,7 @@ function gatherDesk(dt) {
   if (!raycaster.ray.intersectPlane(_plane, _hit)) return;
   const lp = _hit.clone().sub(board.position);
   const t = trackTip(deskState, 'mouse', lp, dt);
-  pokers.push({ pos: t.pos, vel: t.vel, r: 0.011, active: pointer.down && !deskState.held, column: true, st: deskState });
+  pokers.push({ pos: t.pos, vel: t.vel, r: 0.011, active: pointer.down && !deskState.held, column: true, tip: true, st: deskState });
   grabbers.push(grabberFrom(deskState, lp.clone(), _hit.clone()));
   renderer.domElement.style.cursor = deskState.held ? 'grabbing' : 'grab';
 }
@@ -703,7 +765,7 @@ function handleGrabbers() {
     } else if (rising && !st.held && (S.mode === 'wave' || S.mode === 'shop' || S.mode === 'over')) {
       let best = null, bd = S.xr ? 0.04 : 0.032;
       for (const e of enemies) {
-        if (e.state === 'dead' || e.state === 'held') continue;
+        if (e.state === 'dead' || e.state === 'held' || e.state === 'flat') continue;
         const c = center(e); const d = S.xr ? c.distanceTo(g.pos) : Math.hypot(c.x - g.pos.x, c.z - g.pos.z) + Math.abs(c.y - g.pos.y) * 0.3;
         if (d < bd + e.rad) { bd = d - e.rad; best = e; }
       }
@@ -781,6 +843,10 @@ function updateEnemies(dt) {
           damageFort(d.dmg * dt);
         }
       }
+    } else if (e.state === 'flat') {
+      e.flatT -= dt;
+      if (e.flatT <= 0) { killEnemy(e, 'flat'); }
+      continue;
     } else if (e.state === 'stun') {
       e.stun -= dt;
       e.inner.rotation.x += (-Math.PI / 2 * 0.9 - e.inner.rotation.x) * Math.min(1, dt * 10);
@@ -855,6 +921,10 @@ function handlePokers() {
       const d = p.column ? Math.hypot(c.x - p.pos.x, c.z - p.pos.z) : c.distanceTo(p.pos);
       const reach = p.r + e.rad;
       if (d >= reach) continue;
+      if (!p.column && p.vel.y < -0.45 && e.state !== 'fly' && e.pos.y < 0.006 && p.pos.y > c.y - 0.004) {
+        squash(e, -p.vel.y);
+        continue;
+      }
       if (sp > 0.35 && e.flickCd <= 0) {
         const v = p.vel.clone().multiplyScalar(1.25 / e.def.mass);
         if (p.column) v.y = 0;
@@ -975,11 +1045,11 @@ function updateButtons(dt) {
     else cap.position.y = (b.id === 'place' ? 0.002 : 0.0225) - (b.press > 0 ? 0.003 : 0);
     if (!b.enabled || !S.xr) continue;
     for (const p of pokers) {
-      if (p.st && p.st.held) continue;
+      if (!p.tip || (p.st && p.st.held)) continue;
       const inside = p.pos.distanceTo(b.pos) < p.r + (b === bBell ? 0.016 : 0.012);
       if (inside && !b.inside.has(p)) pressButton(b);
     }
-    b.inside = new Set(pokers.filter(p => p.pos.distanceTo(b.pos) < p.r + (b === bBell ? 0.016 : 0.012)));
+    b.inside = new Set(pokers.filter(p => p.tip && p.pos.distanceTo(b.pos) < p.r + (b === bBell ? 0.016 : 0.012)));
   }
 }
 
@@ -1050,6 +1120,7 @@ async function startXR() {
   xrSession.addEventListener('end', () => {
     xrSession = null; S.xr = false; calibLabel.visible = false;
     for (const d of tipDots) d.visible = false;
+    for (const st of handStates.values()) if (st.vis) scene.remove(st.vis.g);
     handStates.clear();
     toMenu(); board.visible = true; board.position.set(0, DESK_Y, 0); board.rotation.set(0, 0, 0);
     deskMesh.visible = true; scene.background = DESK_BG; placeDeskCamera();
@@ -1086,7 +1157,7 @@ renderer.setAnimationLoop((t, frame) => {
 });
 
 // Testzugang
-window.__game = { S, enemies, projectiles, spawnEnemy, ringBell, startDesk, launch, buy, camera, board };
+window.__game = { S, enemies, projectiles, spawnEnemy, ringBell, startDesk, launch, buy, camera, board, squash, makeHandVisual, updateHandVisual, JOINT_NAMES };
 </script>
 </body>
 </html>
