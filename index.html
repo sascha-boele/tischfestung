@@ -248,7 +248,7 @@ function makeUnit(def) {
 // ---------------------------------------------------------------- Spielzustand
 const S = {
   mode: 'menu', xr: false, wave: 0, gold: 0, hp: 100, maxHp: 100, turret: 0,
-  queue: [], spawnT: 0, interval: 2, fortShake: 0, sfxFortT: 0, time: 0, kills: 0
+  queue: [], spawnT: 0, interval: 2, fortShake: 0, sfxFortT: 0, time: 0, kills: 0, bowOwned: false, bowHand: 'left', calibReturn: 'shop'
 };
 const enemies = [], projectiles = [], guards = [];
 
@@ -284,6 +284,8 @@ function noise(d = 0.2, v = 0.12, freq = 1500) {
 }
 const SFX = {
   flick: () => noise(0.09, 0.09, 3500),
+  draw: () => tone(140, 0.25, 'triangle', 0.04, 220),
+  twang: () => { tone(330, 0.18, 'triangle', 0.09, 110); noise(0.08, 0.06, 4000); },
   squash: () => { noise(0.12, 0.2, 900); tone(220, 0.12, 'square', 0.06, 60); },
   thud: () => tone(160, 0.09, 'square', 0.05, 70),
   coin: () => { tone(988, 0.06, 'square', 0.035); tone(1319, 0.1, 'square', 0.035, null, 0.06); },
@@ -493,7 +495,16 @@ const bRepair = makeButton({ id: 'repair', x: -0.125, z: 0.15, color: 0xd04a4a, 
 const bWall = makeButton({ id: 'wall', x: -0.042, z: 0.175, color: 0x9a948a, onPress: () => buy('wall') });
 const bTurret = makeButton({ id: 'turret', x: 0.042, z: 0.175, color: 0x2f6fd0, onPress: () => buy('turret') });
 const bBell = makeButton({ id: 'bell', x: 0.13, z: 0.15, kind: 'bell', onPress: () => ringBell() });
-const bPlace = makeButton({ id: 'place', x: -0.19, z: 0.07, kind: 'flat', color: 0x777777, onPress: () => startCalib() });
+const bPlace = makeButton({ id: 'place', x: 0.20, z: 0.06, kind: 'flat', color: 0x777777, onPress: () => startCalib() });
+const bBow = makeButton({ id: 'bow', x: -0.205, z: 0.075, color: 0x8a5a2a, onPress: () => buy('bow') });
+const bowRestPos = V(-0.205, 0.03, 0.075);
+const bPause = makeButton({ id: 'pause', x: 0.20, z: 0.06, kind: 'flat', color: 0xe9b949, onPress: () => pauseGame() });
+const bHandL = makeButton({ id: 'handL', x: -0.12, z: 0.15, color: 0x5a7ad0, onPress: () => setBowHand('left') });
+const bHandR = makeButton({ id: 'handR', x: -0.04, z: 0.17, color: 0x5a7ad0, onPress: () => setBowHand('right') });
+const bPlace2 = makeButton({ id: 'place2', x: 0.04, z: 0.17, color: 0x777777, onPress: () => startCalib() });
+const bResume = makeButton({ id: 'resume', x: 0.12, z: 0.15, color: 0x3fa34d, onPress: () => resumeGame() });
+const ROLE = { repair: 'shop', wall: 'shop', turret: 'shop', bell: 'bell', place: 'place', bow: 'bow', pause: 'pausebtn', handL: 'pm', handR: 'pm', place2: 'pm', resume: 'pm' };
+const handName = h => h === 'left' ? 'linke' : 'rechte';
 
 function updateShopLabels() {
   const can = c => S.gold >= c;
@@ -503,13 +514,44 @@ function updateShopLabels() {
   else bTurret.label.setText([`Turmschütze ${S.turret + 1}`, `${price.turret[S.turret]} Gold`], { color2: can(price.turret[S.turret]) ? '#e9d9b0' : '#8d8676' });
   bBell.label.setText(S.mode === 'over' ? ['Neu starten', 'Glocke antippen'] : [`Welle ${S.wave + 1}`, 'Glocke antippen'], { color: '#ffe08a' });
   bPlace.label.setText(['Neu platzieren'], { size: 46 });
+  bPause.label.setText(['Ⅱ Pause'], { size: 54, color: '#ffe08a' });
+  bHandL.label.setText([S.bowHand === 'left' ? '✓ Links' : 'Links', 'Bogen in linker Hand'], { color: S.bowHand === 'left' ? '#9fe08a' : '#fff6e0' });
+  bHandR.label.setText([S.bowHand === 'right' ? '✓ Rechts' : 'Rechts', 'Bogen in rechter Hand'], { color: S.bowHand === 'right' ? '#9fe08a' : '#fff6e0' });
+  bPlace2.label.setText(['Neu platzieren', 'Burg verschieben']);
+  bResume.label.setText(['▶ Weiter', 'Welle fortsetzen'], { color: '#9fe08a' });
+  if (S.bowOwned) bBow.label.setText(['Bogen', bow.st ? 'ausgerüstet' : `${handName(S.bowHand)} Hand: greifen`], { color: '#ffe08a' });
+  else bBow.label.setText(['Bogen', S.xr ? '50 Gold' : '50 Gold · nur in MR'], { color2: S.gold >= 50 && S.xr ? '#e9d9b0' : '#8d8676' });
 }
-function setShopVisible(v, over = false) {
+function setShopVisible() { refreshButtons(); }
+function refreshButtons() {
+  const m = S.mode;
   for (const b of buttons) {
-    const show = b === bBell ? v : (v && !over && (b !== bPlace || S.xr));
+    const r = ROLE[b.id]; let show = false;
+    if (r === 'shop') show = m === 'shop';
+    else if (r === 'bell') show = m === 'shop' || m === 'over';
+    else if (r === 'place') show = m === 'shop' && S.xr;
+    else if (r === 'bow') show = m === 'shop' || ((m === 'wave' || m === 'pause') && S.bowOwned);
+    else if (r === 'pausebtn') show = m === 'wave';
+    else if (r === 'pm') show = m === 'pause' && (b.id !== 'place2' || S.xr);
     b.g.visible = show; b.enabled = show;
   }
-  if (v) updateShopLabels();
+  updateShopLabels();
+}
+function pauseGame() {
+  if (S.mode !== 'wave') return;
+  for (const st of allGrabStates()) if (st.held) { const e = st.held; st.held = null; if (e.state === 'held') { e.state = 'fly'; e.vel.set(0, 0, 0); } }
+  bow.drawing = false;
+  S.mode = 'pause'; refreshButtons(); SFX.bell();
+  message(['Pause', 'Bogenhand wählen · Weiter antippen'], 1e9);
+}
+function resumeGame() {
+  if (S.mode !== 'pause') return;
+  S.mode = 'wave'; refreshButtons(); msg.visible = false; msgT = 0;
+  message(['Weiter geht\'s!'], 1.2);
+}
+function setBowHand(h) {
+  S.bowHand = h; if (bow.st && bow.st.handedness !== h) unequipBow();
+  SFX.buy(); updateShopLabels();
 }
 function buy(what) {
   if (S.mode !== 'shop') return;
@@ -519,6 +561,12 @@ function buy(what) {
   } else if (what === 'wall') {
     if (S.gold < price.wall) return SFX.deny();
     S.gold -= price.wall; S.maxHp += 25; S.hp += 25; price.wall += 15; popup('+25 max ♥', V(0, 0.09, 0), '#ffe08a');
+  } else if (what === 'bow') {
+    if (S.bowOwned) return;
+    if (!S.xr) { popup('nur in MR', V(-0.2, 0.06, 0.075), '#ff9a8a'); return SFX.deny(); }
+    if (S.gold < 50) return SFX.deny();
+    S.gold -= 50; S.bowOwned = true; bowItem.visible = true;
+    message(['Bogen freigeschaltet!', `Mit der ${handName(S.bowHand)} Hand vom Sockel nehmen`], 3);
   } else if (what === 'turret') {
     if (S.turret >= 3 || S.gold < price.turret[S.turret]) return SFX.deny();
     S.gold -= price.turret[S.turret]; S.turret++; addGuard();
@@ -545,7 +593,8 @@ function resetGame() {
   for (const e of [...enemies]) removeEnemy(e);
   for (const p of [...projectiles]) removeProjectile(p);
   clearGuards();
-  Object.assign(S, { wave: 0, gold: 0, hp: 100, maxHp: 100, turret: 0, queue: [], kills: 0 });
+  unequipBow();
+  Object.assign(S, { wave: 0, gold: 0, hp: 100, maxHp: 100, turret: 0, queue: [], kills: 0, bowOwned: false });
   price.wall = 30;
 }
 function enterShop(first = false) {
@@ -580,7 +629,7 @@ function endWave() {
   enterShop();
 }
 function gameOver() {
-  S.mode = 'over'; S.hp = 0;
+  S.mode = 'over'; S.hp = 0; unequipBow();
   for (const st of allGrabStates()) st.held = null;
   for (const p of [...projectiles]) removeProjectile(p);
   SFX.lose();
@@ -663,10 +712,12 @@ function gatherXR(frame, dt) {
   if (vp) { const p = vp.transform.position, o = vp.transform.orientation; head.set(p.x, p.y, p.z); headQuat.set(o.x, o.y, o.z, o.w); }
   let dotI = 0;
   const seen = new Set();
+  for (const st of handStates.values()) st.tracked = false;
   for (const src of session.inputSources) {
     let st = handStates.get(src);
     if (!st) { st = { tips: {}, pinch: false, wasPinch: false, held: null, hist: [] }; handStates.set(src, st); }
     seen.add(src);
+    st.handedness = src.handedness; st.hasHand = !!src.hand;
     if (src.hand) {
       const P = {};
       for (const name of JOINT_NAMES) {
@@ -694,7 +745,9 @@ function gatherXR(frame, dt) {
       if (!st.vis) st.vis = makeHandVisual();
       updateHandVisual(st.vis, P);
       const midW = P['index-finger-tip'].w.clone().add(P['thumb-tip'].w).multiplyScalar(0.5);
-      grabbers.push(grabberFrom(st, midW.clone().applyMatrix4(inv), midW));
+      const gr = grabberFrom(st, midW.clone().applyMatrix4(inv), midW);
+      grabbers.push(gr);
+      st.tracked = true; st.pinchPos = gr.pos;
     } else if (src.gripSpace) {
       const pose = frame.getPose(src.gripSpace, ref); if (!pose) continue;
       const p = pose.transform.position; const w = V(p.x, p.y, p.z);
@@ -707,7 +760,7 @@ function gatherXR(frame, dt) {
     }
   }
   for (let i = dotI; i < tipDots.length; i++) tipDots[i].visible = false;
-  for (const [src, st] of handStates) if (!seen.has(src)) { if (st.held) throwHeld(st, V()); if (st.vis) scene.remove(st.vis.g); handStates.delete(src); }
+  for (const [src, st] of handStates) if (!seen.has(src)) { if (st.held) throwHeld(st, V()); if (st.vis) scene.remove(st.vis.g); if (bow.st === st) unequipBow(); handStates.delete(src); }
 }
 
 // Maus / Touch (PC-Modus)
@@ -762,7 +815,7 @@ function handleGrabbers() {
     const rising = st.pinch && !st.wasPinch, falling = !st.pinch && st.wasPinch;
     if (S.mode === 'calib') {
       if (rising && g.world) placeBoard(g.world);
-    } else if (rising && !st.held && (S.mode === 'wave' || S.mode === 'shop' || S.mode === 'over')) {
+    } else if (rising && !st.held && !st.consumed && st !== bow.st && (S.mode === 'wave' || S.mode === 'shop' || S.mode === 'over')) {
       let best = null, bd = S.xr ? 0.04 : 0.032;
       for (const e of enemies) {
         if (e.state === 'dead' || e.state === 'held' || e.state === 'flat') continue;
@@ -780,7 +833,134 @@ function handleGrabbers() {
         if (falling) throwHeld(st, g.vel);
       }
     }
-    st.wasPinch = st.pinch;
+    st.wasPinch = st.pinch; st.consumed = false;
+  }
+}
+
+// ---------------------------------------------------------------- Bogen
+const bow = { st: null, drawing: false, lostT: 0, lastNock: V(), lastMid: V(), power: 0 };
+const PARROW_G = 2.5;
+const bandMat = new THREE.MeshLambertMaterial({ color: 0xd8402a, emissive: 0x401008 });
+const segGeo = new THREE.CylinderGeometry(1, 1, 1, 6).translate(0, 0.5, 0).rotateX(Math.PI / 2);
+function makeSeg(mat) { const m = new THREE.Mesh(segGeo, mat); m.visible = false; board.add(m); return m; }
+function setSeg(m, a, b, r) { const len = a.distanceTo(b); if (len < 1e-4) { m.visible = false; return; } m.visible = true; m.position.copy(a); m.lookAt(board.localToWorld(b.clone())); m.scale.set(r, r, len); }
+const band1 = makeSeg(bandMat), band2 = makeSeg(bandMat);
+const capGeo = new THREE.SphereGeometry(0.0075, 10, 8);
+const capA = new THREE.Mesh(capGeo, mats.wood), capB = new THREE.Mesh(capGeo, mats.wood);
+capA.visible = capB.visible = false; board.add(capA, capB);
+function makeArrowModel(len = 0.09) {
+  const g = new THREE.Group();
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0012, 0.0012, len, 6).rotateX(Math.PI / 2).translate(0, 0, len / 2), mats.wood);
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.0035, 0.012, 8).rotateX(Math.PI / 2).translate(0, 0, len + 0.005), mats.metal);
+  const fl = new THREE.Mesh(new THREE.BoxGeometry(0.0005, 0.007, 0.016).translate(0, 0, 0.01), cmat(0xe8e0d0));
+  const fl2 = fl.clone(); fl2.rotation.z = Math.PI / 2;
+  g.add(shaft, tip, fl, fl2);
+  return g;
+}
+const handArrow = makeArrowModel(); handArrow.visible = false; board.add(handArrow);
+// Bogen auf dem Sockel
+const bowItem = new THREE.Group();
+{
+  const limb = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.0022, 6, 20, Math.PI * 0.9), mats.wood);
+  limb.rotation.set(-Math.PI / 2, 0, Math.PI * 0.05);
+  const str = new THREE.Mesh(new THREE.CylinderGeometry(0.0006, 0.0006, 0.043, 4).rotateZ(Math.PI / 2), bandMat);
+  str.position.z = 0.0;
+  bowItem.add(limb, str);
+  const ar = makeArrowModel(0.04); ar.rotation.y = Math.PI / 2; ar.position.set(-0.02, 0.003, 0.008); bowItem.add(ar);
+  bowItem.position.copy(bowRestPos); bowItem.position.y = 0.029; bowItem.visible = false; board.add(bowItem);
+}
+// Zielkreuz + Flugbahn
+const aimRing = new THREE.Mesh(new THREE.RingGeometry(0.009, 0.013, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.9, depthTest: false }));
+const aimCross = new THREE.Group();
+for (const r of [0, Math.PI / 2]) { const bar = new THREE.Mesh(new THREE.PlaneGeometry(0.034, 0.0018).rotateX(-Math.PI / 2), aimRing.material); bar.rotation.y = r; aimCross.add(bar); }
+aimRing.add(aimCross); aimRing.renderOrder = 15; aimRing.visible = false; board.add(aimRing);
+const aimDots = [];
+const dotMat = new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.7, depthTest: false });
+for (let i = 0; i < 14; i++) { const d = new THREE.Mesh(G.tipDot, dotMat); d.scale.setScalar(0.0018); d.visible = false; d.renderOrder = 15; board.add(d); aimDots.push(d); }
+
+function hideBowFx() { band1.visible = band2.visible = capA.visible = capB.visible = handArrow.visible = aimRing.visible = false; for (const d of aimDots) d.visible = false; }
+function equipBow(st) { bow.st = st; bow.drawing = false; bow.lostT = 0; bowItem.visible = false; SFX.thud(); updateShopLabels(); }
+function unequipBow() { bow.st = null; bow.drawing = false; hideBowFx(); bowItem.visible = S.bowOwned; }
+function otherHand(st) { for (const o of handStates.values()) if (o !== st && o.hasHand && o.tracked) return o; return null; }
+function arrowSpeed(power) { return 0.8 + 2.7 * power; }
+function simulateShot(pos, vel, cb) {
+  const p = pos.clone(), v = vel.clone(), dt = 0.012;
+  for (let i = 0; i < 220; i++) {
+    v.y -= PARROW_G * dt; p.addScaledVector(v, dt);
+    if (cb) cb(p, i);
+    for (const e of enemies) {
+      if (e.state !== 'walk' && e.state !== 'stun' && e.state !== 'fly') continue;
+      if (p.distanceTo(center(e, _c2)) < e.rad + 0.006) return { point: p.clone(), enemy: e };
+    }
+    if (Math.abs(p.x) < 0.038 && Math.abs(p.z) < 0.038 && p.y < 0.075) return { point: p.clone(), fort: true };
+    const hd = Math.hypot(p.x, p.z);
+    if (p.y <= 0 && hd < R) return { point: V(p.x, 0, p.z) };
+    if (p.y < -0.1) return null;
+  }
+  return null;
+}
+function fireBow() {
+  const dir = bow.lastMid.clone().sub(bow.lastNock); const len = dir.length();
+  if (len < 1e-4 || bow.power < 0.08) return;
+  dir.divideScalar(len);
+  const mesh = makeArrowModel(0.06);
+  const pr = { kind: 'parrow', mesh, pos: bow.lastMid.clone(), vel: dir.multiplyScalar(arrowSpeed(bow.power)), life: 4, stuck: 0, deflected: false };
+  mesh.position.copy(pr.pos); board.add(mesh); projectiles.push(pr);
+  SFX.twang();
+}
+function updateBow(dt) {
+  if (!S.xr || !S.bowOwned || S.mode === 'over' || S.mode === 'calib') { hideBowFx(); return; }
+  if (!bow.st) {
+    hideBowFx(); bowItem.visible = true;
+    for (const st of handStates.values()) {
+      if (!st.hasHand || !st.tracked || st.held) continue;
+      if (st.handedness && st.handedness !== 'none' && st.handedness !== S.bowHand) continue;
+      if (st.pinch && !st.wasPinch && st.pinchPos.distanceTo(bowRestPos) < 0.05) { equipBow(st); st.consumed = true; break; }
+    }
+    return;
+  }
+  const bs = bow.st;
+  if (!bs.tracked || !bs.tips['index-finger-tip'] || !bs.tips['thumb-tip']) { bow.lostT += dt; if (bow.lostT > 1.5) unequipBow(); hideBowFx(); return; }
+  bow.lostT = 0;
+  if (bs.pinch && !bs.wasPinch) { bs.consumed = true; if (bs.pinchPos.distanceTo(bowRestPos) < 0.06) { unequipBow(); SFX.thud(); updateShopLabels(); return; } }
+  const A = bs.tips['index-finger-tip'].pos, B = bs.tips['thumb-tip'].pos;
+  const mid = A.clone().add(B).multiplyScalar(0.5), spread = A.distanceTo(B);
+  capA.visible = capB.visible = true; capA.position.copy(A); capB.position.copy(B);
+  const ds = otherHand(bs);
+  let nock = mid;
+  if (ds && !ds.held) {
+    if (!bow.drawing && ds.pinch && !ds.wasPinch && spread > 0.025 && ds.pinchPos.distanceTo(mid) < 0.06) { bow.drawing = true; ds.consumed = true; SFX.draw(); }
+    if (bow.drawing) {
+      if (!ds.pinch) { fireBow(); bow.drawing = false; }
+      else nock = ds.pinchPos;
+    }
+  } else bow.drawing = false;
+  // Band
+  if (spread > 0.02) { setSeg(band1, A, nock, 0.0012); setSeg(band2, nock, B, 0.0012); } else band1.visible = band2.visible = false;
+  // Pfeil in der Zughand
+  if (ds && !ds.held && ds.pinchPos) {
+    handArrow.visible = true;
+    const from = bow.drawing ? nock : ds.pinchPos;
+    handArrow.position.copy(from);
+    const look = mid.distanceTo(from) > 0.005 ? mid : from.clone().add(V(0, 0, -1));
+    handArrow.lookAt(board.localToWorld(look.clone()));
+  } else handArrow.visible = false;
+  // Zielen
+  aimRing.visible = false; for (const d of aimDots) d.visible = false;
+  if (bow.drawing) {
+    const dir = mid.clone().sub(nock); const len = dir.length();
+    bow.power = clamp((len - 0.02) / 0.2, 0, 1);
+    bow.lastNock.copy(nock); bow.lastMid.copy(mid);
+    if (bow.power > 0.05 && len > 1e-4) {
+      const vel = dir.divideScalar(len).multiplyScalar(arrowSpeed(bow.power));
+      let di = 0;
+      const hit = simulateShot(mid, vel, (p, i) => { if (i % 4 === 2 && di < aimDots.length) { aimDots[di].visible = true; aimDots[di].position.copy(p); di++; } });
+      if (hit) {
+        aimRing.visible = true; aimRing.position.copy(hit.point); aimRing.position.y = Math.max(0.0015, hit.enemy ? 0.0015 : hit.point.y + 0.0015);
+        if (hit.enemy) aimRing.position.set(hit.enemy.pos.x, 0.0015, hit.enemy.pos.z);
+        aimRing.material.color.set(hit.enemy ? 0xff3b30 : 0xffd84a);
+      }
+    }
   }
 }
 
@@ -788,7 +968,8 @@ function handleGrabbers() {
 const calibLabel = makeLabel(900, 260, 0.34, false);
 calibLabel.visible = false; scene.add(calibLabel);
 function startCalib() {
-  S.mode = 'calib'; board.visible = false; calibLabel.visible = true;
+  S.calibReturn = S.mode === 'pause' ? 'pause' : 'shop';
+  S.mode = 'calib'; refreshButtons(); msg.visible = false; board.visible = false; calibLabel.visible = true;
   for (const st of allGrabStates()) st.held = null;
   calibLabel.setText(['Hand flach auf den Tisch legen', 'dann Daumen + Zeigefinger zusammentippen', '(Controller: auf den Tisch halten + Trigger)'], { size: 62 });
 }
@@ -799,7 +980,8 @@ function placeBoard(world) {
   board.updateMatrixWorld(true);
   SFX.bell();
   for (const st of handStates.values()) { st.hist = []; for (const k in st.tips) st.tips[k].has = false; }
-  if (S.wave === 0 && S.mode !== 'over') enterShop(true); else enterShop();
+  if (S.calibReturn === 'pause') { S.mode = 'pause'; refreshButtons(); message(['Pause', 'Bogenhand wählen · Weiter antippen'], 1e9); return; }
+  if (S.wave === 0) enterShop(true); else enterShop();
 }
 
 // ---------------------------------------------------------------- Update
@@ -940,7 +1122,7 @@ function handlePokers() {
     }
     // Geschosse blocken / Bomben zurückschnippen
     for (const pr of [...projectiles]) {
-      if (pr.kind === 'bolt' || pr.stuck > 0) continue;
+      if (pr.kind === 'bolt' || pr.kind === 'parrow' || pr.stuck > 0) continue;
       const d = p.column ? (Math.hypot(pr.pos.x - p.pos.x, pr.pos.z - p.pos.z) + (pr.pos.y > 0.12 ? 1 : 0)) : pr.pos.distanceTo(p.pos);
       if (d > p.r + 0.009) continue;
       if (pr.kind === 'arrow') {
@@ -996,6 +1178,29 @@ function updateProjectiles(dt) {
       if (dist < 0.014) { hurtEnemy(tgt, 1, 'bolt'); burst(c.clone(), 0x7fc8ff, 6, 0.2, 0.002); removeProjectile(p); continue; }
       p.pos.addScaledVector(dir.normalize(), Math.min(dist, 0.9 * dt));
       p.mesh.position.copy(p.pos); p.mesh.lookAt(board.localToWorld(c.clone()));
+      continue;
+    }
+    if (p.kind === 'parrow') {
+      p.vel.y -= PARROW_G * dt;
+      p.pos.addScaledVector(p.vel, dt);
+      p.mesh.position.copy(p.pos); p.mesh.lookAt(board.localToWorld(p.pos.clone().add(p.vel)));
+      let hitE = null;
+      for (const e of enemies) {
+        if (e.state !== 'walk' && e.state !== 'stun' && e.state !== 'fly') continue;
+        if (p.pos.distanceTo(center(e, _c1)) < e.rad + 0.007) { hitE = e; break; }
+      }
+      if (hitE) {
+        const c = center(hitE, V());
+        burst(c, 0xffffff, 6, 0.25, 0.002);
+        const kb = p.vel.clone().setY(0).normalize().multiplyScalar(0.5 / hitE.def.mass); kb.y = 0.35;
+        hurtEnemy(hitE, 2, 'arrow');
+        if (hitE.state !== 'dead') launch(hitE, kb);
+        removeProjectile(p); continue;
+      }
+      const hd = Math.hypot(p.pos.x, p.pos.z);
+      if (Math.abs(p.pos.x) < 0.038 && Math.abs(p.pos.z) < 0.038 && p.pos.y < 0.075) { p.stuck = 0.8; continue; }
+      if (p.pos.y <= 0 && hd < R) { p.pos.y = 0.002; p.mesh.position.copy(p.pos); p.stuck = 1.0; continue; }
+      if (p.pos.y < -0.4 || p.life <= 0) removeProjectile(p);
       continue;
     }
     p.vel.y -= PGRAV * dt;
@@ -1066,6 +1271,13 @@ function update(dt, frame) {
   }
   if (S.mode === 'menu') return;
 
+  if (S.mode === 'pause') {
+    for (const st of allGrabStates()) { st.wasPinch = st.pinch; st.consumed = false; }
+    hideBowFx();
+    updateButtons(dt); updateHud(); updateShopLabels();
+    return;
+  }
+  if (S.xr) updateBow(dt);
   handleGrabbers();
   if (S.mode === 'wave') {
     S.spawnT -= dt;
@@ -1087,7 +1299,7 @@ function update(dt, frame) {
   flagMesh.rotation.y = Math.sin(S.time * 3) * 0.4;
   if (msgT > 0) { msgT -= dt; msg.material.opacity = clamp(msgT / 0.6, 0, 1); if (msgT <= 0) msg.visible = false; }
   updateHud();
-  if (S.mode === 'shop' || S.mode === 'over') updateShopLabels();
+  if (S.mode === 'shop' || S.mode === 'over' || S.mode === 'pause' || S.bowOwned) updateShopLabels();
 }
 
 // ---------------------------------------------------------------- Start / Menü
@@ -1157,7 +1369,7 @@ renderer.setAnimationLoop((t, frame) => {
 });
 
 // Testzugang
-window.__game = { S, enemies, projectiles, spawnEnemy, ringBell, startDesk, launch, buy, camera, board, squash, makeHandVisual, updateHandVisual, JOINT_NAMES };
+window.__game = { S, enemies, projectiles, spawnEnemy, ringBell, startDesk, launch, buy, camera, board, squash, makeHandVisual, updateHandVisual, JOINT_NAMES, handStates, bow, updateBow, pauseGame, resumeGame, setBowHand, refreshButtons, update };
 </script>
 </body>
 </html>
