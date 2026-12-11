@@ -69,7 +69,7 @@ const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerH
 const DESK_Y = 0.75;
 function placeDeskCamera() {
   camera.position.set(0, DESK_Y + 0.42, 0.52);
-  camera.lookAt(0, DESK_Y, 0.0);
+  camera.lookAt(0, DESK_Y + 0.05, -0.05);
 }
 placeDeskCamera();
 
@@ -95,6 +95,8 @@ const R = 0.28;                      // Spielfeldradius in Metern
 const GRAV = 6.0;                    // Schwerkraft für fliegende Angreifer
 const PGRAV = 0.7;                   // Schwerkraft für Pfeile/Bomben (Miniaturwelt)
 const FORT_R = 0.045;
+const IC = new THREE.Vector3();      // Mitte der Insel relativ zur Burg (Burg = Ursprung)
+const offIsland = (x, z) => Math.hypot(x - IC.x, z - IC.z) >= R;
 
 // ---------------------------------------------------------------- Materialien & Geometrien
 const lam = (color, extra = {}) => new THREE.MeshLambertMaterial({ color, ...extra });
@@ -169,7 +171,7 @@ const island = new THREE.Group(); board.add(island);
   const edge = new THREE.Mesh(new THREE.RingGeometry(R - 0.006, R, 72).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ color: 0xf3e2a8, transparent: true, opacity: 0.55, depthWrite: false }));
   edge.position.y = 0.0006; island.add(edge);
-  const plaza = new THREE.Mesh(new THREE.CircleGeometry(0.075, 40).rotateX(-Math.PI / 2), mats.dirt); plaza.position.y = 0.0005; island.add(plaza);
+  const plaza = new THREE.Mesh(new THREE.CircleGeometry(0.075, 40).rotateX(-Math.PI / 2), mats.dirt); plaza.position.y = 0.0005; island.userData.plaza = plaza;
   const bushG = new THREE.SphereGeometry(0.009, 8, 6), rockG = new THREE.DodecahedronGeometry(0.0065);
   let placed = 0, guard = 0;
   while (placed < 16 && guard++ < 200) {
@@ -210,6 +212,8 @@ let flagMesh;
     m.position.set(Math.sin(a) * 0.0355, 0.009, Math.cos(a) * 0.0355); m.rotation.y = a; fort.add(m);
   }
 }
+
+fort.add(island.userData.plaza);
 
 // ---------------------------------------------------------------- Figuren
 const TYPES = {
@@ -253,8 +257,13 @@ const S = {
 const enemies = [], projectiles = [], guards = [];
 
 // HUD & Nachrichten
-const hud = makeLabel(640, 120, 0.17); hud.position.set(0, 0.145, 0); board.add(hud);
-const msg = makeLabel(768, 200, 0.24, false); msg.position.set(0, 0.2, 0); board.add(msg); msg.visible = false;
+const hud = makeLabel(640, 120, 0.22); board.add(hud);
+const msg = makeLabel(768, 200, 0.26, false); board.add(msg); msg.visible = false;
+function layoutHud() {
+  hud.position.set(IC.x, 0.2, IC.z - R - 0.05);
+  msg.position.set(IC.x, 0.275, IC.z - R - 0.05);
+}
+layoutHud();
 let msgT = 0;
 function message(lines, dur = 2.5, opt = {}) { msg.setText(lines, opt); msg.visible = true; msgT = dur; msg.material.opacity = 1; }
 function updateHud() {
@@ -323,7 +332,7 @@ function updateParticles(dt) {
     const p = parts[i];
     if (p.life <= 0) continue;
     p.life -= dt; p.vel.y -= 2.0 * dt; p.pos.addScaledVector(p.vel, dt);
-    if (p.pos.y < 0 && Math.hypot(p.pos.x, p.pos.z) < R) { p.pos.y = 0; p.vel.multiplyScalar(0.4); p.vel.y = Math.abs(p.vel.y) * 0.3; }
+    if (p.pos.y < 0 && !offIsland(p.pos.x, p.pos.z)) { p.pos.y = 0; p.vel.multiplyScalar(0.4); p.vel.y = Math.abs(p.vel.y) * 0.3; }
     const s = p.life > 0 ? p.size * Math.min(1, p.life / p.max * 2) : 0;
     _m.compose(p.pos, _q.setFromEuler(new THREE.Euler(p.life * 9, p.life * 7, 0)), _s.set(s, s, s));
     pMesh.setMatrixAt(i, _m);
@@ -364,9 +373,10 @@ function updateBooms(dt) {
 function spawnEnemy(type) {
   const def = TYPES[type];
   const u = makeUnit(def);
-  const a = rand(0, Math.PI * 2), r = R - 0.02;
+  let a = 0, r = R - 0.02;
+  for (let k = 0; k < 12; k++) { a = rand(0, Math.PI * 2); if (Math.hypot(IC.x + Math.cos(a) * r, IC.z + Math.sin(a) * r) > 0.13) break; }
   const e = {
-    type, def, ...u, pos: V(Math.cos(a) * r, 0, Math.sin(a) * r), vel: V(), state: 'walk', hp: def.hp, t: rand(0, 5),
+    type, def, ...u, pos: V(IC.x + Math.cos(a) * r, 0, IC.z + Math.sin(a) * r), vel: V(), state: 'walk', hp: def.hp, t: rand(0, 5),
     cd: rand(0.5, 1.5), flickCd: 0, stun: 0, spin: 0, spawnT: 0.35, flash: 0, rad: 0.011 * def.scale, h: 0.018 * def.scale,
     speed: def.speed * (1 + S.wave * 0.035), shadow: new THREE.Mesh(G.shadow, shadowMat), jump: rand(0, 6)
   };
@@ -467,8 +477,8 @@ function explode(pos) {
 
 // ---------------------------------------------------------------- Laden (Sockel & Glocke)
 const buttons = [];
-function makeButton({ x, z, color, title, onPress, kind = 'pedestal', id }) {
-  const g = new THREE.Group(); g.position.set(x, 0, z); board.add(g);
+function makeButton({ x, z, y = 0, color, title, onPress, kind = 'pedestal', id }) {
+  const g = new THREE.Group(); g.position.set(x, y, z); board.add(g);
   let topY;
   if (kind === 'pedestal') {
     const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.02, 0.02, 20), mats.wood); ped.position.y = 0.01; g.add(ped);
@@ -479,13 +489,19 @@ function makeButton({ x, z, color, title, onPress, kind = 'pedestal', id }) {
     const arm = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.002, 0.002), mats.wood); arm.position.set(-0.005, 0.049, 0); g.add(arm);
     const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.011, 0.015, 18, 1, true), new THREE.MeshLambertMaterial({ color: 0xf0c040, emissive: 0x3a2a00, side: THREE.DoubleSide }));
     bell.position.set(0.002, 0.04, 0); g.add(bell); g.userData.cap = bell; topY = 0.04;
+  } else if (kind === 'float') {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.0015, 0.0015, y, 8), mats.wood); post.position.y = -y / 2 - 0.006; g.add(post);
+    const back = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.004, 24).rotateX(Math.PI / 2), mats.wood); back.position.z = -0.003; g.add(back);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.005, 24).rotateX(Math.PI / 2), cmat(color)); g.add(cap);
+    for (const dx of [-0.004, 0.004]) { const bar = new THREE.Mesh(new THREE.BoxGeometry(0.0035, 0.014, 0.002), mats.black); bar.position.set(dx, 0, 0.003); cap.add(bar); }
+    g.userData.cap = cap; g.userData.float = true; topY = 0;
   } else {
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.004, 20), cmat(color)); cap.position.y = 0.002; g.add(cap);
     g.userData.cap = cap; topY = 0.004;
   }
-  const label = makeLabel(420, 150, 0.072); label.position.set(0, topY + 0.03, 0); g.add(label);
+  const label = makeLabel(420, 150, 0.072); label.position.set(0, topY + (kind === 'float' ? 0.035 : 0.03), 0); g.add(label);
   const hit = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 6), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = topY; g.add(hit);
-  const b = { id, g, label, hit, pos: V(x + (kind === 'bell' ? 0.002 : 0), topY, z), onPress, cool: 0, press: 0, enabled: true, title, inside: new Set() };
+  const b = { id, g, label, hit, home: V(x, y, z), pos: V(x + (kind === 'bell' ? 0.002 : 0), y + topY, z), onPress, cool: 0, press: 0, enabled: true, title, inside: new Set() };
   hit.userData.button = b;
   buttons.push(b);
   return b;
@@ -498,7 +514,7 @@ const bBell = makeButton({ id: 'bell', x: 0.13, z: 0.15, kind: 'bell', onPress: 
 const bPlace = makeButton({ id: 'place', x: 0.20, z: 0.06, kind: 'flat', color: 0x777777, onPress: () => startCalib() });
 const bBow = makeButton({ id: 'bow', x: -0.205, z: 0.075, color: 0x8a5a2a, onPress: () => buy('bow') });
 const bowRestPos = V(-0.205, 0.03, 0.075);
-const bPause = makeButton({ id: 'pause', x: 0.20, z: 0.06, kind: 'flat', color: 0xe9b949, onPress: () => pauseGame() });
+const bPause = makeButton({ id: 'pause', x: R + 0.05, y: 0.11, z: 0.08, kind: 'float', color: 0xe9b949, onPress: () => pauseGame() });
 const bHandL = makeButton({ id: 'handL', x: -0.12, z: 0.15, color: 0x5a7ad0, onPress: () => setBowHand('left') });
 const bHandR = makeButton({ id: 'handR', x: -0.04, z: 0.17, color: 0x5a7ad0, onPress: () => setBowHand('right') });
 const bPlace2 = makeButton({ id: 'place2', x: 0.04, z: 0.17, color: 0x777777, onPress: () => startCalib() });
@@ -514,7 +530,7 @@ function updateShopLabels() {
   else bTurret.label.setText([`Turmschütze ${S.turret + 1}`, `${price.turret[S.turret]} Gold`], { color2: can(price.turret[S.turret]) ? '#e9d9b0' : '#8d8676' });
   bBell.label.setText(S.mode === 'over' ? ['Neu starten', 'Glocke antippen'] : [`Welle ${S.wave + 1}`, 'Glocke antippen'], { color: '#ffe08a' });
   bPlace.label.setText(['Neu platzieren'], { size: 46 });
-  bPause.label.setText(['Ⅱ Pause'], { size: 54, color: '#ffe08a' });
+  bPause.label.setText(['Pause'], { size: 54, color: '#ffe08a' });
   bHandL.label.setText([S.bowHand === 'left' ? '✓ Links' : 'Links', 'Bogen in linker Hand'], { color: S.bowHand === 'left' ? '#9fe08a' : '#fff6e0' });
   bHandR.label.setText([S.bowHand === 'right' ? '✓ Rechts' : 'Rechts', 'Bogen in rechter Hand'], { color: S.bowHand === 'right' ? '#9fe08a' : '#fff6e0' });
   bPlace2.label.setText(['Neu platzieren', 'Burg verschieben']);
@@ -588,18 +604,45 @@ function addGuard() {
 }
 function clearGuards() { for (const gd of guards) board.remove(gd.g); guards.length = 0; }
 
+// ---------------------------------------------------------------- Burg verschieben (vor Welle 1)
+const fieldThings = () => [island, bowItem, ...buttons.map(b => b.g)];
+function shiftField(d) {
+  // Burg (= Ursprung des Spielfelds) um d verschieben, Insel & Sockel bleiben in der Welt stehen
+  const nIC = IC.clone().sub(d); const lim = R - 0.1;
+  if (Math.hypot(nIC.x, nIC.z) > lim) { nIC.setLength(lim); nIC.y = 0; }
+  const real = IC.clone().sub(nIC); real.y = 0;
+  if (real.lengthSq() < 1e-10) return;
+  board.updateMatrixWorld(true);
+  board.position.copy(board.localToWorld(real.clone()));
+  board.updateMatrixWorld(true);
+  IC.copy(nIC);
+  for (const o of fieldThings()) { o.position.x -= real.x; o.position.z -= real.z; }
+  for (const b of buttons) { b.pos.x -= real.x; b.pos.z -= real.z; }
+  bowRestPos.x -= real.x; bowRestPos.z -= real.z;
+  layoutHud();
+}
+function resetFieldLayout(keepIsland = true) {
+  if (keepIsland && IC.lengthSq() > 0) { board.updateMatrixWorld(true); board.position.copy(board.localToWorld(IC.clone())); board.updateMatrixWorld(true); }
+  IC.set(0, 0, 0); island.position.set(0, 0, 0);
+  for (const b of buttons) { const dx = b.pos.x - b.g.position.x, dz = b.pos.z - b.g.position.z; b.g.position.copy(b.home); b.pos.x = b.home.x + dx; b.pos.z = b.home.z + dz; }
+  bowRestPos.set(-0.205, 0.03, 0.075); bowItem.position.set(bowRestPos.x, 0.029, bowRestPos.z);
+  layoutHud();
+}
+const canMoveFort = () => S.mode === 'shop' && S.wave === 0;
+
 // ---------------------------------------------------------------- Ablauf
 function resetGame() {
   for (const e of [...enemies]) removeEnemy(e);
   for (const p of [...projectiles]) removeProjectile(p);
   clearGuards();
   unequipBow();
+  resetFieldLayout();
   Object.assign(S, { wave: 0, gold: 0, hp: 100, maxHp: 100, turret: 0, queue: [], kills: 0, bowOwned: false });
   price.wall = 30;
 }
 function enterShop(first = false) {
   S.mode = 'shop'; setShopVisible(true);
-  if (first) message(['Bereit?', 'Tippe die Glocke an, um zu beginnen'], 4);
+  if (first) message(['Bereit?', 'Burg greifen zum Verschieben · Glocke startet'], 5);
 }
 function buildWave(n) {
   const q = [], total = 3 + n * 2;
@@ -815,6 +858,9 @@ function handleGrabbers() {
     const rising = st.pinch && !st.wasPinch, falling = !st.pinch && st.wasPinch;
     if (S.mode === 'calib') {
       if (rising && g.world) placeBoard(g.world);
+    } else if (rising && !st.held && !st.consumed && st !== bow.st && canMoveFort() &&
+               (S.xr ? g.pos.distanceTo(V(0, 0.04, 0)) < 0.06 : Math.hypot(g.pos.x, g.pos.z) < 0.05)) {
+      st.dragFort = g.pos.clone(); SFX.thud();
     } else if (rising && !st.held && !st.consumed && st !== bow.st && (S.mode === 'wave' || S.mode === 'shop' || S.mode === 'over')) {
       let best = null, bd = S.xr ? 0.04 : 0.032;
       for (const e of enemies) {
@@ -823,6 +869,10 @@ function handleGrabbers() {
         if (d < bd + e.rad) { bd = d - e.rad; best = e; }
       }
       if (best) { st.held = best; best.state = 'held'; best.vel.set(0, 0, 0); SFX.thud(); }
+    }
+    if (st.dragFort) {
+      if (!st.pinch || !canMoveFort()) { st.dragFort = null; SFX.thud(); }
+      else { const d = g.pos.clone().sub(st.dragFort); d.y = 0; shiftField(d); if (!S.xr) st.hist = []; }
     }
     if (st.held) {
       const e = st.held;
@@ -893,8 +943,7 @@ function simulateShot(pos, vel, cb) {
       if (p.distanceTo(center(e, _c2)) < e.rad + 0.006) return { point: p.clone(), enemy: e };
     }
     if (Math.abs(p.x) < 0.038 && Math.abs(p.z) < 0.038 && p.y < 0.075) return { point: p.clone(), fort: true };
-    const hd = Math.hypot(p.x, p.z);
-    if (p.y <= 0 && hd < R) return { point: V(p.x, 0, p.z) };
+    if (p.y <= 0 && !offIsland(p.x, p.z)) return { point: V(p.x, 0, p.z) };
     if (p.y < -0.1) return null;
   }
   return null;
@@ -974,6 +1023,7 @@ function startCalib() {
   calibLabel.setText(['Hand flach auf den Tisch legen', 'dann Daumen + Zeigefinger zusammentippen', '(Controller: auf den Tisch halten + Trigger)'], { size: 62 });
 }
 function placeBoard(world) {
+  resetFieldLayout(false);
   board.position.set(world.x, world.y - 0.006, world.z);
   board.rotation.set(0, Math.atan2(head.x - world.x, head.z - world.z), 0);
   board.visible = true; calibLabel.visible = false;
@@ -1050,7 +1100,7 @@ function updateEnemies(dt) {
         if (vn < 0) { e.vel.x -= 1.5 * vn * nx; e.vel.z -= 1.5 * vn * nz; e.vel.multiplyScalar(0.6); if (-vn > 1.2) hurtEnemy(e, 1, 'wall'); else SFX.thud(); }
       }
       if (e.state === 'fly') {
-        if (hd <= R) {
+        if (!offIsland(e.pos.x, e.pos.z)) {
           if (e.pos.y <= 0 && e.vel.y < 0) {
             const impact = e.vel.length();
             e.pos.y = 0;
@@ -1082,7 +1132,7 @@ function updateEnemies(dt) {
     // Darstellung
     e.g.position.copy(e.pos);
     if (e.flash > 0) { e.flash -= dt; for (const m of e.meshes) m.material = e.flash > 0 ? mats.flash : (m === e.meshes[1] ? mats.skin : e.bodyMat); }
-    const onBoard = Math.hypot(e.pos.x, e.pos.z) < R;
+    const onBoard = !offIsland(e.pos.x, e.pos.z);
     e.shadow.visible = onBoard;
     if (onBoard) {
       const s = e.rad * 1.1 / (1 + Math.max(0, e.pos.y) * 12);
@@ -1199,7 +1249,7 @@ function updateProjectiles(dt) {
       }
       const hd = Math.hypot(p.pos.x, p.pos.z);
       if (Math.abs(p.pos.x) < 0.038 && Math.abs(p.pos.z) < 0.038 && p.pos.y < 0.075) { p.stuck = 0.8; continue; }
-      if (p.pos.y <= 0 && hd < R) { p.pos.y = 0.002; p.mesh.position.copy(p.pos); p.stuck = 1.0; continue; }
+      if (p.pos.y <= 0 && !offIsland(p.pos.x, p.pos.z)) { p.pos.y = 0.002; p.mesh.position.copy(p.pos); p.stuck = 1.0; continue; }
       if (p.pos.y < -0.4 || p.life <= 0) removeProjectile(p);
       continue;
     }
@@ -1213,9 +1263,9 @@ function updateProjectiles(dt) {
     const hitFort = Math.abs(p.pos.x) < 0.038 && Math.abs(p.pos.z) < 0.038 && p.pos.y < 0.075 || (hd < 0.017 && p.pos.y < 0.095);
     if (p.kind === 'arrow') {
       if (hitFort) { damageFort(p.owner ? p.owner.def.dmg : 3); burst(p.pos.clone(), 0xa29b90, 5, 0.15, 0.002); p.stuck = 0.6; p.vel.set(0, 0, 0); continue; }
-      if (p.pos.y <= 0 && hd < R) { p.pos.y = 0.003; p.mesh.position.copy(p.pos); p.stuck = 0.8; continue; }
+      if (p.pos.y <= 0 && !offIsland(p.pos.x, p.pos.z)) { p.pos.y = 0.003; p.mesh.position.copy(p.pos); p.stuck = 0.8; continue; }
     } else if (p.kind === 'bomb') {
-      if ((hitFort && !p.deflected) || (p.pos.y <= 0.004 && hd < R)) { p.pos.y = Math.max(p.pos.y, 0.004); explode(p.pos.clone()); removeProjectile(p); continue; }
+      if ((hitFort && !p.deflected) || (p.pos.y <= 0.004 && !offIsland(p.pos.x, p.pos.z))) { p.pos.y = Math.max(p.pos.y, 0.004); explode(p.pos.clone()); removeProjectile(p); continue; }
       if (hitFort && p.deflected) { explode(p.pos.clone()); removeProjectile(p); continue; }
       if (Math.random() < 0.5) burst(p.pos.clone().add(V(0, 0.006, 0)), 0xffa040, 1, 0.05, 0.0015, 0.05);
     }
@@ -1247,6 +1297,7 @@ function updateButtons(dt) {
     if (b.press > 0) b.press -= dt;
     const cap = b.g.userData.cap;
     if (b === bBell) cap.rotation.z = b.press > 0 ? Math.sin(b.press * 60) * 0.35 : 0;
+    else if (b.g.userData.float) cap.position.z = b.press > 0 ? -0.003 : 0;
     else cap.position.y = (b.id === 'place' ? 0.002 : 0.0225) - (b.press > 0 ? 0.003 : 0);
     if (!b.enabled || !S.xr) continue;
     for (const p of pokers) {
@@ -1309,6 +1360,7 @@ const btnAR = document.getElementById('btnAR'), btnDesk = document.getElementByI
 function startDesk() {
   audioInit();
   S.xr = false; ui.style.display = 'none'; deskHint.style.display = 'block';
+  resetFieldLayout(false);
   board.visible = true; board.position.set(0, DESK_Y, 0); board.rotation.set(0, 0, 0);
   deskMesh.visible = true; scene.background = DESK_BG; placeDeskCamera();
   resetGame(); enterShop(true); updateHud();
@@ -1369,7 +1421,7 @@ renderer.setAnimationLoop((t, frame) => {
 });
 
 // Testzugang
-window.__game = { S, enemies, projectiles, spawnEnemy, ringBell, startDesk, launch, buy, camera, board, squash, makeHandVisual, updateHandVisual, JOINT_NAMES, handStates, bow, updateBow, pauseGame, resumeGame, setBowHand, refreshButtons, update };
+window.__game = { deskState, IC, shiftField, S, enemies, projectiles, spawnEnemy, ringBell, startDesk, launch, buy, camera, board, squash, makeHandVisual, updateHandVisual, JOINT_NAMES, handStates, bow, updateBow, pauseGame, resumeGame, setBowHand, refreshButtons, update };
 </script>
 </body>
 </html>
