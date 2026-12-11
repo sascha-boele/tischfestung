@@ -67,6 +67,7 @@ const DESK_BG = new THREE.Color(0x2a2d33);
 scene.background = DESK_BG;
 const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.01, 30);
 const DESK_Y = 0.75;
+const DESK_FIELD = [{ x: -0.32, z: -0.22 }, { x: 0.32, z: -0.22 }, { x: 0.34, z: 0.22 }, { x: -0.34, z: 0.22 }];
 function placeDeskCamera() {
   camera.position.set(0, DESK_Y + 0.42, 0.52);
   camera.lookAt(0, DESK_Y + 0.05, -0.05);
@@ -95,8 +96,32 @@ const R = 0.28;                      // Spielfeldradius in Metern
 const GRAV = 6.0;                    // Schwerkraft für fliegende Angreifer
 const PGRAV = 0.7;                   // Schwerkraft für Pfeile/Bomben (Miniaturwelt)
 const FORT_R = 0.045;
-const IC = new THREE.Vector3();      // Mitte der Insel relativ zur Burg (Burg = Ursprung)
-const offIsland = (x, z) => Math.hypot(x - IC.x, z - IC.z) >= R;
+const IC = new THREE.Vector3();      // Verschiebung des Spielfelds relativ zur Burg (Burg = Ursprung)
+let FIELD_BASE = [];                 // Spielfeld-Ecken (lokal, x/z) beim Aufbau
+let FIELD = [];                      // aktuelle Ecken = FIELD_BASE + IC
+function pip(x, z, poly = FIELD) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if (((a.z > z) !== (b.z > z)) && (x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x)) inside = !inside;
+  }
+  return inside;
+}
+function edgeDist(x, z, poly = FIELD) {
+  let m = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[j], b = poly[i]; const dx = b.x - a.x, dz = b.z - a.z; const L = dx * dx + dz * dz || 1e-9;
+    const t = clamp(((x - a.x) * dx + (z - a.z) * dz) / L, 0, 1);
+    m = Math.min(m, Math.hypot(x - a.x - t * dx, z - a.z - t * dz));
+  }
+  return m;
+}
+const offIsland = (x, z) => FIELD.length < 3 || !pip(x, z);
+function fieldBounds(poly = FIELD) {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, cx = 0, cz = 0;
+  for (const q of poly) { minX = Math.min(minX, q.x); maxX = Math.max(maxX, q.x); minZ = Math.min(minZ, q.z); maxZ = Math.max(maxZ, q.z); cx += q.x; cz += q.z; }
+  return { minX, maxX, minZ, maxZ, cx: cx / poly.length, cz: cz / poly.length };
+}
 
 // ---------------------------------------------------------------- Materialien & Geometrien
 const lam = (color, extra = {}) => new THREE.MeshLambertMaterial({ color, ...extra });
@@ -162,26 +187,28 @@ function makeLabel(w = 512, h = 128, worldW = 0.12, depthTest = true) {
   return s;
 }
 
-// ---------------------------------------------------------------- Insel
+// ---------------------------------------------------------------- Spielfeld (selbst eingezeichnet)
 const island = new THREE.Group(); board.add(island);
-{
-  const top = new THREE.Mesh(new THREE.CylinderGeometry(R, R, 0.004, 72), mats.grass); top.position.y = -0.002; island.add(top);
-  const rim = new THREE.Mesh(new THREE.CylinderGeometry(R, R * 0.96, 0.014, 72, 1, true), mats.dirt); rim.position.y = -0.011; island.add(rim);
-  const under = new THREE.Mesh(new THREE.CircleGeometry(R * 0.96, 72).rotateX(Math.PI / 2), mats.dirt); under.position.y = -0.018; island.add(under);
-  const edge = new THREE.Mesh(new THREE.RingGeometry(R - 0.006, R, 72).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: 0xf3e2a8, transparent: true, opacity: 0.55, depthWrite: false }));
-  edge.position.y = 0.0006; island.add(edge);
-  const plaza = new THREE.Mesh(new THREE.CircleGeometry(0.075, 40).rotateX(-Math.PI / 2), mats.dirt); plaza.position.y = 0.0005; island.userData.plaza = plaza;
-  const bushG = new THREE.SphereGeometry(0.009, 8, 6), rockG = new THREE.DodecahedronGeometry(0.0065);
-  let placed = 0, guard = 0;
-  while (placed < 16 && guard++ < 200) {
-    const a = rand(0, Math.PI * 2), r = rand(0.11, R - 0.025);
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    if (z > 0.06 && Math.abs(x) < 0.22) continue;            // Platz für den Laden freihalten
-    const bush = Math.random() < 0.6;
-    const m = new THREE.Mesh(bush ? bushG : rockG, bush ? mats.grassDark : mats.rock);
-    m.position.set(x, bush ? 0.006 : 0.004, z); m.scale.setScalar(rand(0.7, 1.3)); m.rotation.y = rand(0, 6);
-    island.add(m); placed++;
+const plaza = new THREE.Mesh(new THREE.CircleGeometry(0.06, 40).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x8a6a45, transparent: true, opacity: 0.85, depthWrite: false }));
+plaza.position.y = 0.0005; island.userData.plaza = plaza;
+const fieldFillMat = new THREE.MeshLambertMaterial({ color: 0x5f8f3c, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide });
+const fieldEdgeMat = new THREE.MeshBasicMaterial({ color: 0xf3d36a, transparent: true, opacity: 0.85, depthWrite: false });
+const fieldPostMat = new THREE.MeshLambertMaterial({ color: 0xe9b949, emissive: 0x3a2a00 });
+function buildFieldVisual(poly) {
+  for (const c of [...island.children]) { island.remove(c); if (c.geometry && c.geometry !== G.tipDot) c.geometry.dispose(); }
+  island.position.set(0, 0, 0);
+  const shape = new THREE.Shape(poly.map(q => new THREE.Vector2(q.x, -q.z)));
+  const fill = new THREE.Mesh(new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2), fieldFillMat);
+  fill.position.y = 0.0004; island.add(fill);
+  fieldFillMat.opacity = S.xr ? 0.22 : 0.95;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    const seg = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.002, len), fieldEdgeMat);
+    seg.position.set((a.x + b.x) / 2, 0.001, (a.z + b.z) / 2); seg.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
+    island.add(seg);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.005, 0.016, 10), fieldPostMat);
+    post.position.set(a.x, 0.008, a.z); island.add(post);
   }
 }
 
@@ -213,7 +240,7 @@ let flagMesh;
   }
 }
 
-fort.add(island.userData.plaza);
+fort.add(plaza);
 
 // ---------------------------------------------------------------- Figuren
 const TYPES = {
@@ -260,10 +287,10 @@ const enemies = [], projectiles = [], guards = [];
 const hud = makeLabel(640, 120, 0.22); board.add(hud);
 const msg = makeLabel(768, 200, 0.26, false); board.add(msg); msg.visible = false;
 function layoutHud() {
-  hud.position.set(IC.x, 0.2, IC.z - R - 0.05);
-  msg.position.set(IC.x, 0.275, IC.z - R - 0.05);
+  const bb = FIELD.length >= 3 ? fieldBounds() : { minZ: -0.28, cx: 0 };
+  hud.position.set(bb.cx, 0.2, bb.minZ - 0.05);
+  msg.position.set(bb.cx, 0.275, bb.minZ - 0.05);
 }
-layoutHud();
 let msgT = 0;
 function message(lines, dur = 2.5, opt = {}) { msg.setText(lines, opt); msg.visible = true; msgT = dur; msg.material.opacity = 1; }
 function updateHud() {
@@ -370,13 +397,30 @@ function updateBooms(dt) {
 }
 
 // ---------------------------------------------------------------- Angreifer
+function spawnPoint() {
+  const n = FIELD.length; let total = 0; const lens = [];
+  for (let i = 0; i < n; i++) { const a = FIELD[i], b = FIELD[(i + 1) % n]; const l = Math.hypot(b.x - a.x, b.z - a.z); lens.push(l); total += l; }
+  const bb = fieldBounds();
+  let best = null, bestD = -1;
+  for (let k = 0; k < 20; k++) {
+    let r = Math.random() * total, i = 0; while (r > lens[i] && i < n - 1) { r -= lens[i]; i++; }
+    const a = FIELD[i], b = FIELD[(i + 1) % n], t = r / (lens[i] || 1);
+    let x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+    const dx = bb.cx - x, dz = bb.cz - z, dl = Math.hypot(dx, dz) || 1;
+    x += dx / dl * 0.02; z += dz / dl * 0.02;
+    if (!pip(x, z)) continue;
+    const d = Math.hypot(x, z);
+    if (d > 0.13) return { x, z };
+    if (d > bestD) { bestD = d; best = { x, z }; }
+  }
+  return best || { x: bb.cx, z: bb.minZ + 0.03 };
+}
 function spawnEnemy(type) {
   const def = TYPES[type];
   const u = makeUnit(def);
-  let a = 0, r = R - 0.02;
-  for (let k = 0; k < 12; k++) { a = rand(0, Math.PI * 2); if (Math.hypot(IC.x + Math.cos(a) * r, IC.z + Math.sin(a) * r) > 0.13) break; }
+  const sp = spawnPoint();
   const e = {
-    type, def, ...u, pos: V(IC.x + Math.cos(a) * r, 0, IC.z + Math.sin(a) * r), vel: V(), state: 'walk', hp: def.hp, t: rand(0, 5),
+    type, def, ...u, pos: V(sp.x, 0, sp.z), vel: V(), state: 'walk', hp: def.hp, t: rand(0, 5),
     cd: rand(0.5, 1.5), flickCd: 0, stun: 0, spin: 0, spawnT: 0.35, flash: 0, rad: 0.011 * def.scale, h: 0.018 * def.scale,
     speed: def.speed * (1 + S.wave * 0.035), shadow: new THREE.Mesh(G.shadow, shadowMat), jump: rand(0, 6)
   };
@@ -514,7 +558,7 @@ const bBell = makeButton({ id: 'bell', x: 0.13, z: 0.15, kind: 'bell', onPress: 
 const bPlace = makeButton({ id: 'place', x: 0.20, z: 0.06, kind: 'flat', color: 0x777777, onPress: () => startCalib() });
 const bBow = makeButton({ id: 'bow', x: -0.205, z: 0.075, color: 0x8a5a2a, onPress: () => buy('bow') });
 const bowRestPos = V(-0.205, 0.03, 0.075);
-const bPause = makeButton({ id: 'pause', x: R + 0.05, y: 0.11, z: 0.08, kind: 'float', color: 0xe9b949, onPress: () => pauseGame() });
+const bPause = makeButton({ id: 'pause', x: 0.33, y: 0.11, z: 0.08, kind: 'float', color: 0xe9b949, onPress: () => pauseGame() });
 const bHandL = makeButton({ id: 'handL', x: -0.12, z: 0.15, color: 0x5a7ad0, onPress: () => setBowHand('left') });
 const bHandR = makeButton({ id: 'handR', x: -0.04, z: 0.17, color: 0x5a7ad0, onPress: () => setBowHand('right') });
 const bPlace2 = makeButton({ id: 'place2', x: 0.04, z: 0.17, color: 0x777777, onPress: () => startCalib() });
@@ -606,16 +650,23 @@ function clearGuards() { for (const gd of guards) board.remove(gd.g); guards.len
 
 // ---------------------------------------------------------------- Burg verschieben (vor Welle 1)
 const fieldThings = () => [island, bowItem, ...buttons.map(b => b.g)];
+function fortFits(nIC) {
+  const poly = FIELD_BASE.map(q => ({ x: q.x + nIC.x, z: q.z + nIC.z }));
+  return pip(0, 0, poly) && edgeDist(0, 0, poly) >= 0.06;
+}
 function shiftField(d) {
-  // Burg (= Ursprung des Spielfelds) um d verschieben, Insel & Sockel bleiben in der Welt stehen
-  const nIC = IC.clone().sub(d); const lim = R - 0.1;
-  if (Math.hypot(nIC.x, nIC.z) > lim) { nIC.setLength(lim); nIC.y = 0; }
+  // Burg (= Ursprung des Spielfelds) um d verschieben, Spielfeld & Sockel bleiben in der Welt stehen
+  const dd = d.clone(); dd.y = 0;
+  let nIC = null;
+  for (let k = 0; k < 6; k++) { const c = IC.clone().sub(dd); if (fortFits(c)) { nIC = c; break; } dd.multiplyScalar(0.5); }
+  if (!nIC) return;
   const real = IC.clone().sub(nIC); real.y = 0;
   if (real.lengthSq() < 1e-10) return;
   board.updateMatrixWorld(true);
   board.position.copy(board.localToWorld(real.clone()));
   board.updateMatrixWorld(true);
   IC.copy(nIC);
+  FIELD = FIELD_BASE.map(q => ({ x: q.x + IC.x, z: q.z + IC.z }));
   for (const o of fieldThings()) { o.position.x -= real.x; o.position.z -= real.z; }
   for (const b of buttons) { b.pos.x -= real.x; b.pos.z -= real.z; }
   bowRestPos.x -= real.x; bowRestPos.z -= real.z;
@@ -624,8 +675,41 @@ function shiftField(d) {
 function resetFieldLayout(keepIsland = true) {
   if (keepIsland && IC.lengthSq() > 0) { board.updateMatrixWorld(true); board.position.copy(board.localToWorld(IC.clone())); board.updateMatrixWorld(true); }
   IC.set(0, 0, 0); island.position.set(0, 0, 0);
+  FIELD = FIELD_BASE.map(q => ({ x: q.x, z: q.z }));
   for (const b of buttons) { const dx = b.pos.x - b.g.position.x, dz = b.pos.z - b.g.position.z; b.g.position.copy(b.home); b.pos.x = b.home.x + dx; b.pos.z = b.home.z + dz; }
-  bowRestPos.set(-0.205, 0.03, 0.075); bowItem.position.set(bowRestPos.x, 0.029, bowRestPos.z);
+  bowRestPos.set(bBow.home.x, 0.03, bBow.home.z); bowItem.position.set(bowRestPos.x, 0.029, bowRestPos.z);
+  layoutHud();
+}
+// Sockel, Glocke & Pause passend zum eingezeichneten Feld anordnen (Spieler sitzt bei +z)
+function findSpot(px, minZ = 0.075) {
+  for (const sx of [1, 0.8, 0.6, 0.4]) {
+    const x = px * sx;
+    for (let z = 0.4; z >= minZ; z -= 0.005) if (pip(x, z, FIELD_BASE) && edgeDist(x, z, FIELD_BASE) >= 0.028) return { x, z };
+  }
+  return null;
+}
+function setHome(b, x, z, y = b.home.y) {
+  const dx = b.pos.x - b.g.position.x, dz = b.pos.z - b.g.position.z, dy = b.pos.y - b.g.position.y;
+  b.home.set(x, y, z); b.g.position.copy(b.home); b.pos.set(x + dx, y + dy, z + dz);
+}
+function setField(polyLocal) {
+  FIELD_BASE = polyLocal.map(q => ({ x: q.x, z: q.z }));
+  IC.set(0, 0, 0); FIELD = FIELD_BASE.map(q => ({ x: q.x, z: q.z }));
+  buildFieldVisual(FIELD_BASE);
+  const rows = [
+    [bRepair, -0.125], [bWall, -0.042], [bTurret, 0.042], [bBell, 0.13], [bBow, -0.205], [bPlace, 0.205],
+    [bHandL, -0.12], [bHandR, -0.04], [bPlace2, 0.04], [bResume, 0.12]
+  ];
+  for (const [b, px] of rows) {
+    const sp = findSpot(px, (b === bBow || b === bPlace) ? 0.04 : 0.075) || { x: px * 0.4, z: 0.09 };
+    let z = sp.z;
+    if (b === bWall || b === bTurret || b === bHandR || b === bPlace2) { const z2 = z - 0.02; if (pip(sp.x, z2, FIELD_BASE)) z = Math.max(0.075, z2 + 0.0); }
+    if (b === bBow || b === bPlace) z = Math.min(z, 0.09);
+    setHome(b, sp.x, z);
+  }
+  const bb = fieldBounds(FIELD_BASE);
+  setHome(bPause, bb.maxX + 0.05, clamp(0.08, bb.minZ, bb.maxZ), 0.11);
+  bowRestPos.set(bBow.home.x, 0.03, bBow.home.z); bowItem.position.set(bowRestPos.x, 0.029, bowRestPos.z);
   layoutHud();
 }
 const canMoveFort = () => S.mode === 'shop' && S.wave === 0;
@@ -857,7 +941,7 @@ function handleGrabbers() {
     const st = g.st;
     const rising = st.pinch && !st.wasPinch, falling = !st.pinch && st.wasPinch;
     if (S.mode === 'calib') {
-      if (rising && g.world) placeBoard(g.world);
+      if (rising && g.world) calibPinch(g.world);
     } else if (rising && !st.held && !st.consumed && st !== bow.st && canMoveFort() &&
                (S.xr ? g.pos.distanceTo(V(0, 0.04, 0)) < 0.06 : Math.hypot(g.pos.x, g.pos.z) < 0.05)) {
       st.dragFort = g.pos.clone(); SFX.thud();
@@ -1016,18 +1100,74 @@ function updateBow(dt) {
 // ---------------------------------------------------------------- Kalibrierung (MR)
 const calibLabel = makeLabel(900, 260, 0.34, false);
 calibLabel.visible = false; scene.add(calibLabel);
+const calibPts = [];
+const calibGroup = new THREE.Group(); scene.add(calibGroup);
+const calibDotMat = new THREE.MeshBasicMaterial({ color: 0xf3d36a });
+const calibLineMat = new THREE.MeshBasicMaterial({ color: 0xf3d36a, transparent: true, opacity: 0.8 });
+const calibPreview = new THREE.Mesh(segGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 })); calibPreview.visible = false; scene.add(calibPreview);
+function setSegW(m, a, b, r) { const len = a.distanceTo(b); if (len < 1e-4) { m.visible = false; return; } m.visible = true; m.position.copy(a); m.lookAt(b); m.scale.set(r, r, len); }
+function redrawCalib() {
+  for (const c of [...calibGroup.children]) calibGroup.remove(c);
+  calibPts.forEach((p, i) => {
+    const d = new THREE.Mesh(G.tipDot, calibDotMat); d.position.copy(p); d.scale.setScalar(i === 0 ? 0.011 : 0.008); calibGroup.add(d);
+    if (i > 0) { const l = new THREE.Mesh(segGeo, calibLineMat); setSegW(l, calibPts[i - 1], p, 0.0025); calibGroup.add(l); }
+  });
+  const n = calibPts.length;
+  calibLabel.setText(n === 0
+    ? ['Spielfeld einzeichnen', 'Ecken auf dem Tisch nacheinander antippen (Daumen + Zeigefinger)', 'z. B. die Tischkanten oder die freie Fläche']
+    : n < 3 ? [`${n} Ecke${n > 1 ? 'n' : ''} gesetzt`, 'weitere Ecken antippen (mind. 3)', 'letzte Ecke nochmal antippen = rückgängig']
+      : [`${n} Ecken gesetzt`, 'zum Abschließen die erste (große) Ecke antippen', 'letzte Ecke nochmal antippen = rückgängig'], { size: 58 });
+}
 function startCalib() {
   S.calibReturn = S.mode === 'pause' ? 'pause' : 'shop';
   S.mode = 'calib'; refreshButtons(); msg.visible = false; board.visible = false; calibLabel.visible = true;
-  for (const st of allGrabStates()) st.held = null;
-  calibLabel.setText(['Hand flach auf den Tisch legen', 'dann Daumen + Zeigefinger zusammentippen', '(Controller: auf den Tisch halten + Trigger)'], { size: 62 });
+  for (const st of allGrabStates()) { st.held = null; st.dragFort = null; }
+  calibPts.length = 0; calibGroup.visible = true; redrawCalib();
 }
-function placeBoard(world) {
+function calibPinch(world) {
+  const n = calibPts.length;
+  if (n >= 3 && world.distanceTo(calibPts[0]) < 0.045) { finishCalib(); return; }
+  if (n >= 1 && world.distanceTo(calibPts[n - 1]) < 0.03) { calibPts.pop(); SFX.deny(); redrawCalib(); return; }
+  if (n >= 1 && world.distanceTo(calibPts[n - 1]) < 0.04) return;
+  calibPts.push(world.clone()); SFX.spawn(); redrawCalib();
+}
+function updateCalibPreview(dt) {
+  calibPreview.visible = false;
+  if (!calibPts.length) return;
+  const last = calibPts[calibPts.length - 1]; let best = null, bd = Infinity;
+  for (const g of grabbers) if (g.world) { const d = g.world.distanceTo(last); if (d < bd) { bd = d; best = g.world; } }
+  if (best) setSegW(calibPreview, last, best, 0.0015);
+}
+function finishCalib() {
+  const pts = calibPts.map(p => p.clone());
+  const y = pts.reduce((a, p) => a + p.y, 0) / pts.length - 0.006;
+  // Fläche prüfen (Shoelace in Weltkoordinaten)
+  let area = 0; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) area += (pts[j].x * pts[i].z - pts[i].x * pts[j].z); area = Math.abs(area) / 2;
+  if (area < 0.03) { SFX.deny(); calibLabel.setText(['Spielfeld zu klein', 'mind. ca. 20 × 15 cm – bitte neu einzeichnen'], { size: 58, color: '#ff9a8a' }); calibPts.length = 0; redrawCalib(); return; }
+  let cx = 0, cz = 0; for (const p of pts) { cx += p.x; cz += p.z; } cx /= pts.length; cz /= pts.length;
+  calibGroup.visible = false; calibPreview.visible = false;
+  placeBoard(V(cx, y + 0.006, cz), pts);
+}
+function placeBoard(world, worldPoly) {
   resetFieldLayout(false);
   board.position.set(world.x, world.y - 0.006, world.z);
   board.rotation.set(0, Math.atan2(head.x - world.x, head.z - world.z), 0);
   board.visible = true; calibLabel.visible = false;
   board.updateMatrixWorld(true);
+  if (worldPoly) {
+    const invB = board.matrixWorld.clone().invert();
+    let local = worldPoly.map(p => { const l = p.clone().applyMatrix4(invB); return { x: l.x, z: l.z }; });
+    setField(local);
+    // Burg muss im Feld liegen – sonst zum nächstbesten Punkt im Inneren schieben
+    if (!fortFits(V())) {
+      let bestP = null, bd = -1; const bb = fieldBounds(local);
+      for (let i = 0; i < 400; i++) { const x = rand(bb.minX, bb.maxX), z = rand(bb.minZ, bb.maxZ); if (pip(x, z, local)) { const d = edgeDist(x, z, local); if (d > bd) { bd = d; bestP = { x, z }; } } }
+      if (bestP) {
+        board.position.copy(board.localToWorld(V(bestP.x, 0, bestP.z))); board.updateMatrixWorld(true);
+        local = local.map(q => ({ x: q.x - bestP.x, z: q.z - bestP.z })); setField(local);
+      }
+    }
+  }
   SFX.bell();
   for (const st of handStates.values()) { st.hist = []; for (const k in st.tips) st.tips[k].has = false; }
   if (S.calibReturn === 'pause') { S.mode = 'pause'; refreshButtons(); message(['Pause', 'Bogenhand wählen · Weiter antippen'], 1e9); return; }
@@ -1316,7 +1456,8 @@ function update(dt, frame) {
   if (S.mode === 'calib') {
     const fwd = V(0, 0, -1).applyQuaternion(headQuat); fwd.y = 0;
     if (fwd.lengthSq() < 1e-4) fwd.set(0, 0, -1); fwd.normalize();
-    calibLabel.position.copy(head).addScaledVector(fwd, 0.6); calibLabel.position.y -= 0.12;
+    calibLabel.position.copy(head).addScaledVector(fwd, 0.6); calibLabel.position.y += 0.05;
+    updateCalibPreview(dt);
     handleGrabbers();
     return;
   }
@@ -1360,8 +1501,10 @@ const btnAR = document.getElementById('btnAR'), btnDesk = document.getElementByI
 function startDesk() {
   audioInit();
   S.xr = false; ui.style.display = 'none'; deskHint.style.display = 'block';
+  S.xr = false;
   resetFieldLayout(false);
   board.visible = true; board.position.set(0, DESK_Y, 0); board.rotation.set(0, 0, 0);
+  setField(DESK_FIELD);
   deskMesh.visible = true; scene.background = DESK_BG; placeDeskCamera();
   resetGame(); enterShop(true); updateHud();
 }
@@ -1382,11 +1525,11 @@ async function startXR() {
     return;
   }
   xrSession.addEventListener('end', () => {
-    xrSession = null; S.xr = false; calibLabel.visible = false;
+    xrSession = null; S.xr = false; calibLabel.visible = false; calibGroup.visible = false; calibPreview.visible = false;
     for (const d of tipDots) d.visible = false;
     for (const st of handStates.values()) if (st.vis) scene.remove(st.vis.g);
     handStates.clear();
-    toMenu(); board.visible = true; board.position.set(0, DESK_Y, 0); board.rotation.set(0, 0, 0);
+    toMenu(); resetFieldLayout(false); board.visible = true; board.position.set(0, DESK_Y, 0); board.rotation.set(0, 0, 0); setField(DESK_FIELD);
     deskMesh.visible = true; scene.background = DESK_BG; placeDeskCamera();
   });
   await renderer.xr.setSession(xrSession);
@@ -1412,6 +1555,7 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+setField(DESK_FIELD);
 setShopVisible(false); updateHud();
 let lastT = performance.now();
 renderer.setAnimationLoop((t, frame) => {
@@ -1421,7 +1565,7 @@ renderer.setAnimationLoop((t, frame) => {
 });
 
 // Testzugang
-window.__game = { deskState, IC, shiftField, S, enemies, projectiles, spawnEnemy, ringBell, startDesk, launch, buy, camera, board, squash, makeHandVisual, updateHandVisual, JOINT_NAMES, handStates, bow, updateBow, pauseGame, resumeGame, setBowHand, refreshButtons, update };
+window.__game = { deskState, IC, shiftField, calibPinch, startCalib, getField: () => FIELD, S, enemies, projectiles, spawnEnemy, ringBell, startDesk, launch, buy, camera, board, squash, makeHandVisual, updateHandVisual, JOINT_NAMES, handStates, bow, updateBow, pauseGame, resumeGame, setBowHand, refreshButtons, update };
 </script>
 </body>
 </html>
